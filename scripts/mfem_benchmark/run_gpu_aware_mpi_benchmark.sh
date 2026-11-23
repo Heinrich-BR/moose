@@ -25,7 +25,9 @@
 #                    "diffusion curlcurl complex heattransfer" (default: all)
 #   REFINEMENTS    — space-separated list of parallel_refine values (default: "0 1 2 3 4 5")
 #   DEVICES        — space-separated list of Executioner/device values
-#                    (default: "cpu ceed-cpu hip ceed-hip")
+#                    (default: "cpu hip"). Matrix-free ("none") assembly runs only on
+#                    MFEM's libCEED backends, so at that level a device without the
+#                    "ceed-" prefix gets it (hip -> ceed-hip), in the log name too
 #   ASSEMBLY_LEVELS — space-separated list of Executioner/assembly_level values
 #                    (default: "legacy full element partial none")
 #   MAX_ITS        — Krylov iteration cap (l_max_its of the main [Solvers] entry) applied to every
@@ -62,7 +64,7 @@ TEST_DIR="$MOOSE_ROOT/test"
 RESULTS_DIR="${1:-$SCRIPT_DIR/mfem_gpu_aware_mpi_results}"
 EXAMPLES="${EXAMPLES:-diffusion curlcurl complex heattransfer}"
 REFINEMENTS="${REFINEMENTS:-0 1 2 3 4 5}"
-DEVICES="${DEVICES:-cpu ceed-cpu hip ceed-hip}"
+DEVICES="${DEVICES:-cpu hip}"
 ASSEMBLY_LEVELS="${ASSEMBLY_LEVELS:-legacy full element partial none}"
 MAX_ITS="${MAX_ITS:-100000}"
 ORDERS="${ORDERS:-1 2 3 4}"
@@ -205,8 +207,16 @@ for tag in $EXAMPLES; do
     continue
   fi
   solver_args "$tag"
-  for device in $DEVICES; do
+  for base_device in $DEVICES; do
     for asm in $ASSEMBLY_LEVELS; do
+      device="$base_device"
+      if [[ "$asm" == none ]]; then
+        # An explicit ceed-X is skipped when X is also listed: X runs as ceed-X here.
+        if [[ "$device" == ceed-* && " $DEVICES " == *" ${device#ceed-} "* ]]; then
+          continue
+        fi
+        [[ "$device" == ceed-* ]] || device="ceed-$device"
+      fi
       for p in $ORDERS; do
         order_args "$tag" "$p"
         for ranks in $RANKS; do
