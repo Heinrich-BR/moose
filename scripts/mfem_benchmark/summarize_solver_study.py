@@ -11,6 +11,9 @@ Time to solution is the sum of three parts, taken from the level 2 perf graph:
   mult    ProblemOperatorBase::SolveWithOperator::Mult: the Krylov solve, including the
           setup of hypre preconditioners, which hypre runs on their first application
 
+Runs with MFEM's GPU-aware MPI on or off (log name suffix _gam1 or _gam0) are ranked
+together, with the setting appended to the combination name.
+
 Only runs whose outer solver converged to the right solution are ranked. 'dev' is the
 relative deviation of the run's solution functional (diffusion: solution_l2_norm;
 curlcurl: e_error, the L2 error against the exact solution) from the median over the
@@ -30,8 +33,10 @@ from pathlib import Path
 
 LOG_NAME_RE = re.compile(
     r"^(?P<tag>[^_]+)_(?P<device>[^_]+)_(?P<asm>[^_]+)_(?P<combo>[^_]+)"
-    r"_p(?P<p>\d+)_n(?P<n>\d+)_r(?P<r>\d+)\.log$"
+    r"_p(?P<p>\d+)_n(?P<n>\d+)_r(?P<r>\d+)(?:_gam(?P<gam>[01]))?\.log$"
 )
+# Width of the combination column, which fits "hypregmres-amg gam1"
+COMBO_WIDTH = 20
 SECTIONS = {
     "form": "EquationSystemProblemOperator::FormSystem",
     "solve": "EquationSystemProblemOperator::SolveSystem",
@@ -116,7 +121,9 @@ def main():
         run = parse_log(log, args.tol)
         run["functional"] = read_functional(args.results_dir, log.stem, FUNCTIONALS.get(m["tag"]))
         run["label"] = f"p{m['p']}, {m['n']} ranks, parallel_refine={m['r']}"
-        cases[(m["tag"], m["device"], m["asm"])][m["combo"]] = run
+        # Logs from before GPU-aware MPI was selectable have no suffix
+        combo = m["combo"] if m["gam"] is None else f"{m['combo']} gam{m['gam']}"
+        cases[(m["tag"], m["device"], m["asm"])][combo] = run
     if not cases:
         raise SystemExit(f"No run_solver_study.sh logs in {args.results_dir}")
 
@@ -139,26 +146,27 @@ def main():
         label = next(iter(runs.values()))["label"]
         dofs_text = f", {dofs:,} true DoFs" if dofs else ""
         print(f"{tag}, {device}, {asm} assembly ({label}{dofs_text})")
-        print(f"  {'combination':16s} {'its':>6s} {'form':>8s} {'setop':>8s} {'mult':>8s} "
-              f"{'total':>8s} {'x best':>7s} {'dev':>8s}")
+        print(f"  {'combination':{COMBO_WIDTH}s} {'its':>6s} {'form':>8s} {'setop':>8s} "
+              f"{'mult':>8s} {'total':>8s} {'x best':>7s} {'dev':>8s}")
         ranked = sorted((run["total"], combo) for combo, run in runs.items() if not run["error"])
         best = ranked[0][0] if ranked else None
         for total, combo in ranked:
             run = runs[combo]
             dev = "-" if run["dev"] is None else f"{run['dev']:.1e}"
-            print(f"  {combo:16s} {run['its']:6d} {run['form']:8.2f} {run['setop']:8.2f} "
-                  f"{run['mult']:8.2f} {total:8.2f} {total / best:7.2f} {dev:>8s}")
+            print(f"  {combo:{COMBO_WIDTH}s} {run['its']:6d} {run['form']:8.2f} "
+                  f"{run['setop']:8.2f} {run['mult']:8.2f} {total:8.2f} {total / best:7.2f} "
+                  f"{dev:>8s}")
         for combo, run in sorted(runs.items()):
             if run["error"]:
                 its = f" after {run['its']} iterations" if run["its"] else ""
-                print(f"  {combo:16s} {run['error']}{its}")
+                print(f"  {combo:{COMBO_WIDTH}s} {run['error']}{its}")
         if ranked:
             fastest[(tag, device, asm)] = (ranked[0][1], best)
         print()
 
     print("Fastest combination per case (times in s)")
     for (tag, device, asm), (combo, total) in sorted(fastest.items()):
-        print(f"  {tag:10s} {device:9s} {asm:8s} {combo:16s} {total:8.2f}")
+        print(f"  {tag:10s} {device:9s} {asm:8s} {combo:{COMBO_WIDTH}s} {total:8.2f}")
 
 
 if __name__ == "__main__":

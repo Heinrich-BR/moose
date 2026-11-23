@@ -41,9 +41,13 @@
 #   REFINE     - Mesh/parallel_refine value (default: 4, giving 82M true DoFs for
 #                diffusion and 44M for curlcurl at order 2)
 #   TOL        - relative tolerance of every outer solver (default: 1e-12)
+#   GAMS       - space-separated list of MFEM GPU-aware MPI settings to run each
+#                combination with, set through Executioner/gpu_aware_mpi: 1 = on,
+#                0 = off (default: "0"). This is MFEM's setting only: hypre uses
+#                GPU-aware MPI if it was built with it, whatever MFEM's setting.
 #
-# Logs are named <example>_<device>_<assembly>_<combination>_p<P>_n<R>_r<N>.log. Run
-# once per device into the same results_dir to summarize both devices together.
+# Logs are named <example>_<device>_<assembly>_<combination>_p<P>_n<R>_r<N>_gam<0|1>.log.
+# Run once per device into the same results_dir to summarize both devices together.
 
 set -uo pipefail
 
@@ -60,6 +64,7 @@ RANKS="${RANKS:-8}"
 ORDER="${ORDER:-2}"
 REFINE="${REFINE:-4}"
 TOL="${TOL:-1e-12}"
+GAMS="${GAMS:-0}"
 # High enough that only TOL or TIMEOUT stops a solve.
 MAX_ITS=100000
 
@@ -68,6 +73,16 @@ if (( ORDER < 2 || ORDER > 4 )); then
   echo "ERROR: ORDER must be 2, 3 or 4, got '$ORDER'." >&2
   exit 1
 fi
+for gam in $GAMS; do
+  if [[ "$gam" != 0 && "$gam" != 1 ]]; then
+    echo "ERROR: GAMS entries must be 0 or 1, got '$gam'." >&2
+    exit 1
+  fi
+done
+read -r FIRST_GAM _ <<< "$GAMS"
+# MOOSE turns MFEM's GPU-aware MPI on whenever this is set, which would override
+# Executioner/gpu_aware_mpi=false.
+unset MFEM_GPU_AWARE_MPI
 
 read -ra LAUNCHER <<< "$MPI_LAUNCHER"
 EXEC=("$MOOSE_EXEC")
@@ -122,15 +137,18 @@ CURLCURL_ARGS=(FESpaces/HCurlFESpace/fec_order="$FEC" FESpaces/HDivFESpace/fec_o
                Postprocessors/e_error/variable=e_field
                Postprocessors/e_error/function=exact_e_field)
 
-# moose_run <log> <csv_file_base> <assembly> <input> <overrides...>
+# moose_run <log> <csv_file_base> <assembly> <gam> <input> <overrides...>
 moose_run() {
-  local log="$1" csv="$2" asm="$3" inp="$4"
-  shift 4
+  local log="$1" csv="$2" asm="$3" gam="$4" inp="$5"
+  shift 5
+  local gpu_aware_mpi=false
+  (( gam )) && gpu_aware_mpi=true
   timed_run "$TIMEOUT" "$log" \
       "${LAUNCHER[@]}" "$RANKS" "${EXEC[@]}" -i "$inp" \
       Mesh/parallel_refine="$REFINE" \
       Executioner/device="$DEVICE" \
       Executioner/assembly_level="$asm" \
+      Executioner/gpu_aware_mpi="$gpu_aware_mpi" \
       "$@" \
       Outputs/CSV/file_base="$csv" \
       Outputs/pgraph/type=PerfGraphOutput Outputs/pgraph/level=2
@@ -138,23 +156,28 @@ moose_run() {
 
 failures=()
 # run_combo <example> <assembly> <combination> <input> <overrides...>
+# Runs the combination once per GAMS setting, back to back so that the settings
+# compare under the same node conditions.
 run_combo() {
   local tag="$1" asm="$2" combo="$3" inp="$4"
   shift 4
-  local name="${tag}_${DEVICE}_${asm}_${combo}_p${ORDER}_n${RANKS}_r${REFINE}"
-  local log="$RESULTS_DIR/$name.log"
-  echo ">>> $name"
-  moose_run "$log" "$RESULTS_DIR/csv/$name" "$asm" "$inp" "$@"
-  local status=$?
-  if (( status == 124 )); then
-    echo "    TIMED OUT (>${TIMEOUT}s)"
-    # Marks the log for summarize_solver_study.py, which cannot see the exit status.
-    echo "TIMED OUT after ${TIMEOUT} s" >> "$log"
-    failures+=("$name (timeout)")
-  elif (( status != 0 )); then
-    echo "    FAILED - see $log"
-    failures+=("$name")
-  fi
+  local gam
+  for gam in $GAMS; do
+    local name="${tag}_${DEVICE}_${asm}_${combo}_p${ORDER}_n${RANKS}_r${REFINE}_gam${gam}"
+    local log="$RESULTS_DIR/$name.log"
+    echo ">>> $name"
+    moose_run "$log" "$RESULTS_DIR/csv/$name" "$asm" "$gam" "$inp" "$@"
+    local status=$?
+    if (( status == 124 )); then
+      echo "    TIMED OUT (>${TIMEOUT}s)"
+      # Marks the log for summarize_solver_study.py, which cannot see the exit status.
+      echo "TIMED OUT after ${TIMEOUT} s" >> "$log"
+      failures+=("$name (timeout)")
+    elif (( status != 0 )); then
+      echo "    FAILED - see $log"
+      failures+=("$name")
+    fi
+  done
 }
 
 # Assembly levels of the assembled-matrix and matrix-free cases; see the header for the
@@ -176,7 +199,7 @@ tol_args() {
 # (FormLinearSystem 3x slower on HIP). This untimed run of the first combination below
 # absorbs it; its output is discarded and a failure here is reported by the timed run.
 echo ">>> warmup"
-moose_run /dev/null "$RESULTS_DIR/warmup" "$ASSEMBLED" "$DIFFUSION" "${DIFFUSION_ARGS[@]}" \
+moose_run /dev/null "$RESULTS_DIR/warmup" "$ASSEMBLED" "$FIRST_GAM" "$DIFFUSION" "${DIFFUSION_ARGS[@]}" \
     Solvers/main/type=MFEMHypreGMRES Solvers/boomeramg/print_level=0 $(tol_args main)
 rm -f "$RESULTS_DIR"/warmup*.csv
 
