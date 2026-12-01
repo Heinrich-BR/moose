@@ -27,7 +27,10 @@
 #   TOL            - relative tolerance of the PCG solve (default: 1e-12)
 #   ROCPROF        - rocprofv3 executable (default: rocprofv3)
 #   ROCPROF_FLAGS  - what rocprofv3 collects (default: "--hip-trace --kernel-trace
-#                    --memory-copy-trace --stats"); the output is always CSV
+#                    --memory-copy-trace --stats")
+#   ROCPROF_FORMATS - rocprofv3 output formats (default: csv, which
+#                    summarize_rocprof.py reads); add pftrace for a timeline to open
+#                    in Perfetto UI (https://ui.perfetto.dev)
 #
 # Results: <results_dir>/n<N>/plain.log and rocprof.log hold the two runs' MOOSE
 # output; <results_dir>/n<N>/rank<R>/ holds rank R's profile.
@@ -37,6 +40,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROCPROF="${ROCPROF:-rocprofv3}"
 ROCPROF_FLAGS="${ROCPROF_FLAGS:---hip-trace --kernel-trace --memory-copy-trace --stats}"
+ROCPROF_FORMATS="${ROCPROF_FORMATS:-csv}"
 
 # Per-rank mode, started by the launcher (after gpu_bind.sh, if used):
 #   run_rocprof_amg.sh --rank <profile_dir> -- <command...>
@@ -51,7 +55,8 @@ if [[ "${1:-}" == --rank ]]; then
   shift 3
   mkdir -p "$out"
   read -ra flags <<< "$ROCPROF_FLAGS"
-  exec "$ROCPROF" "${flags[@]}" --output-format csv -d "$out" -o "rank$rank" -- "$@"
+  read -ra formats <<< "$ROCPROF_FORMATS"
+  exec "$ROCPROF" "${flags[@]}" --output-format "${formats[@]}" -d "$out" -o "rank$rank" -- "$@"
 fi
 
 MOOSE_ROOT="${MOOSE_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
