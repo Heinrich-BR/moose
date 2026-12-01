@@ -24,9 +24,9 @@
 #   MPI_LAUNCHER   — launcher prefix to which the rank count is appended
 #                    (default: "srun -n"; use e.g. "mpirun -np" off SLURM)
 #   GPU_BIND       - 1 to start each rank through gpu_bind.sh, which restricts it
-#                    to its own GPU by node-local rank; needed with mpirun, which
-#                    does not bind GPUs, so all ranks would share the first GPU
-#                    (default: 0)
+#                    to one GPU by node-local rank and to the CPUs next to that
+#                    GPU; needed with mpirun, which does not bind GPUs, so all
+#                    ranks would share the first GPU (default: 0)
 #   TIMEOUT        — per-run wall-clock limit in seconds; a run exceeding it is
 #                    cancelled and all higher refinement levels for the same
 #                    parameters are skipped (default: 600)
