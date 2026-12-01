@@ -10,7 +10,7 @@
 #   mpirun -n 8 ./gpu_bind.sh ./moose_test-opt -i input.i
 #
 # The GPUs are those the scheduler made visible (e.g. Slurm setting
-# ROCR_VISIBLE_DEVICES=0,1,2,3), or else all of the node's. With at most as many
+# ROCR_VISIBLE_DEVICES=0,1,2,3), or else all those the job can use. With at most as many
 # ranks on the node as GPUs, rank r gets GPU r. With more, several ranks share
 # each GPU, in contiguous blocks: with 16 ranks on 8 GPUs, ranks 0 and 1 get the
 # first GPU, ranks 2 and 3 the second, and so on. This needs the node-local rank
@@ -62,19 +62,23 @@ case "$vendor" in
     ;;
 esac
 
-# Print the KFD topology directory of each of the node's AMD GPUs, in the order
+# Print the KFD topology directory of each AMD GPU the job can use, in the order
 # ROCr numbers them. The topology also has a node per CPU socket, with gpu_id 0.
+# It lists every GPU of the node, but on a node shared with other jobs, KFD
+# refuses to show the properties of the GPUs outside the job's allocation, and
+# ROCr leaves those out of its numbering.
 amd_gpu_nodes() {
   local topo=/sys/class/kfd/kfd/topology/nodes node=0
   while [[ -r "$topo/$node/gpu_id" ]]; do
-    if [[ "$(< "$topo/$node/gpu_id")" != 0 ]]; then
+    if [[ "$(< "$topo/$node/gpu_id")" != 0 ]] \
+      && cat "$topo/$node/properties" > /dev/null 2>&1; then
       echo "$topo/$node"
     fi
     node=$((node + 1))
   done
 }
 
-# Print the number of GPUs on the node, 0 if it cannot be found.
+# Print the number of GPUs on the node the job can use, 0 if it cannot be found.
 node_gpu_count() {
   if [[ "$vendor" == amd ]]; then
     amd_gpu_nodes | wc -l
@@ -83,7 +87,7 @@ node_gpu_count() {
   fi
 }
 
-# Print the CPUs local to GPU $1, an index into all of the node's GPUs, or
+# Print the CPUs local to GPU $1, an index into the GPUs the job can use, or
 # nothing if they cannot be found.
 gpu_local_cpus() {
   local device=""

@@ -45,6 +45,9 @@
 #                combination with, set through Executioner/gpu_aware_mpi: 1 = on,
 #                0 = off (default: "0"). This is MFEM's setting only: hypre uses
 #                GPU-aware MPI if it was built with it, whatever MFEM's setting.
+#   AMG_PRINT_LEVEL - hypre print level of the timed BoomerAMG runs (default: 0).
+#                1 prints the AMG hierarchy (rows and nonzeros per level) at setup,
+#                which adds work to the setup, so don't compare those timings.
 #
 # Logs are named <example>_<device>_<assembly>_<combination>_p<P>_n<R>_r<N>_gam<0|1>.log.
 # Run once per device into the same results_dir to summarize both devices together.
@@ -65,6 +68,7 @@ ORDER="${ORDER:-2}"
 REFINE="${REFINE:-4}"
 TOL="${TOL:-1e-12}"
 GAMS="${GAMS:-0}"
+AMG_PRINT_LEVEL="${AMG_PRINT_LEVEL:-0}"
 # High enough that only TOL or TIMEOUT stops a solve.
 MAX_ITS=100000
 
@@ -203,14 +207,16 @@ moose_run /dev/null "$RESULTS_DIR/warmup" "$ASSEMBLED" "$FIRST_GAM" "$DIFFUSION"
     Solvers/main/type=MFEMHypreGMRES Solvers/boomeramg/print_level=0 $(tol_args main)
 rm -f "$RESULTS_DIR"/warmup*.csv
 
-# Preconditioners print at level 0: at hypre's default of 2, BoomerAMG and AMS compute
-# a residual norm on every application, which costs extra operator applications.
+# Preconditioners print at level 0 (BoomerAMG at AMG_PRINT_LEVEL): at hypre's default
+# of 2, BoomerAMG and AMS compute a residual norm on every application, which costs
+# extra operator applications.
 # diffusion.i: [main] is HypreGMRES preconditioned by [boomeramg]; [jacobi] is inactive.
 
 # diffusion, full assembly (legacy on the CPU)
 for type in MFEMHypreGMRES:hypregmres MFEMHyprePCG:hyprepcg MFEMCGSolver:cg; do
   run_combo diffusion "$ASSEMBLED" "${type#*:}-amg" "$DIFFUSION" "${DIFFUSION_ARGS[@]}" \
-      Solvers/main/type="${type%:*}" Solvers/boomeramg/print_level=0 $(tol_args main)
+      Solvers/main/type="${type%:*}" Solvers/boomeramg/print_level="$AMG_PRINT_LEVEL" \
+      $(tol_args main)
 done
 run_combo diffusion "$ASSEMBLED" cg-jacobi "$DIFFUSION" "${DIFFUSION_ARGS[@]}" \
     Solvers/inactive=boomeramg Solvers/main/type=MFEMCGSolver \
@@ -233,7 +239,7 @@ if (( RUN_PARTIAL )); then
     pmg_levels+=("Solvers/chebyshev$p/type=MFEMOperatorChebyshevSmoother")
   done
   run_combo diffusion partial cg-pmg "$DIFFUSION_PMG" "${PMG_ARGS[@]}" \
-      Solvers/inactive=jacobi Solvers/boomeramg/print_level=0 \
+      Solvers/inactive=jacobi Solvers/boomeramg/print_level="$AMG_PRINT_LEVEL" \
       Solvers/coarse/type=MFEMCGSolver Solvers/coarse/preconditioner=boomeramg \
       Solvers/coarse/l_tol=1e-2 Solvers/coarse/l_max_its=10 Solvers/coarse/print_level=-1 \
       "${pmg_levels[@]}" \
