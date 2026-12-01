@@ -43,8 +43,10 @@ ROCPROF_FLAGS="${ROCPROF_FLAGS:---hip-trace --kernel-trace --memory-copy-trace -
 ROCPROF_FORMATS="${ROCPROF_FORMATS:-csv}"
 
 # Per-rank mode, started by the launcher (after gpu_bind.sh, if used):
-#   run_rocprof_amg.sh --rank <profile_dir> -- <command...>
-# runs the command under rocprofv3, writing to <profile_dir>/rank<R>.
+#   run_rocprof_amg.sh --rank <profile_dir> <rocprof> <flags> <formats> -- <command...>
+# runs the command under rocprofv3, writing to <profile_dir>/rank<R>. The profiler
+# settings come as arguments, so that they do not depend on the launcher passing
+# the environment on to the ranks.
 if [[ "${1:-}" == --rank ]]; then
   rank="${OMPI_COMM_WORLD_RANK:-${PMI_RANK:-${SLURM_PROCID:-}}}"
   if [[ -z "$rank" ]]; then
@@ -52,11 +54,14 @@ if [[ "${1:-}" == --rank ]]; then
     exit 1
   fi
   out="$2/rank$rank"
-  shift 3
+  rocprof="$3"
+  read -ra flags <<< "$4"
+  read -ra formats <<< "$5"
+  shift 6
   mkdir -p "$out"
-  read -ra flags <<< "$ROCPROF_FLAGS"
-  read -ra formats <<< "$ROCPROF_FORMATS"
-  exec "$ROCPROF" "${flags[@]}" --output-format "${formats[@]}" -d "$out" -o "rank$rank" -- "$@"
+  echo "run_rocprof_amg.sh: rank $rank runs $rocprof ${flags[*]} --output-format ${formats[*]}" \
+       "-d $out -o rank$rank" >&2
+  exec "$rocprof" "${flags[@]}" --output-format "${formats[@]}" -d "$out" -o "rank$rank" -- "$@"
 fi
 
 MOOSE_ROOT="${MOOSE_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
@@ -114,6 +119,7 @@ MOOSE_ARGS=(-i tests/mfem/kernels/diffusion.i
             Outputs/pgraph/type=PerfGraphOutput Outputs/pgraph/level=2
             "$@")
 
+echo "rocprofv3: $ROCPROF $ROCPROF_FLAGS --output-format $ROCPROF_FORMATS"
 failures=()
 for ranks in $RANK_COUNTS; do
   dir="$RESULTS_DIR/n$ranks"
@@ -126,7 +132,8 @@ for ranks in $RANK_COUNTS; do
   (( $? == 0 )) || failures+=("$ranks ranks, without the profiler: see $dir/plain.log")
   echo ">>> $ranks ranks, under rocprofv3"
   timed_run "$TIMEOUT" "$dir/rocprof.log" \
-      "${LAUNCHER[@]}" "$ranks" "${BIND[@]}" "$SCRIPT_DIR/run_rocprof_amg.sh" --rank "$dir" -- \
+      "${LAUNCHER[@]}" "$ranks" "${BIND[@]}" "$SCRIPT_DIR/run_rocprof_amg.sh" --rank "$dir" \
+      "$ROCPROF" "$ROCPROF_FLAGS" "$ROCPROF_FORMATS" -- \
       "$MOOSE_EXEC" "${MOOSE_ARGS[@]}" Outputs/CSV/file_base="$dir/rocprof"
   (( $? == 0 )) || failures+=("$ranks ranks, under rocprofv3: see $dir/rocprof.log")
 done
