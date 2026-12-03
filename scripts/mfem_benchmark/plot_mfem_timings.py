@@ -6,11 +6,13 @@ true DoFs for each example.
 
 Each log must contain:
   - a [MFEM_DOFS] total_true_dofs=N line (added in EquationSystem::Init / ComplexEquationSystem::Init)
-  - a Performance Graph table from Outputs/perf_graph=true
+  - a Performance Graph table, from Outputs/perf_graph=true (level 1) or a
+    PerfGraphOutput at level 2, which also gives the "Setup" group below
 
 For each example, several PNGs are written into the results directory. Timed
-sections are bucketed into three logical groups, "BuildBilinearForms",
-"FormLinearSystem" and "Mult", and for each group (plus their sum) both a
+sections are bucketed into four logical groups, "BuildBilinearForms",
+"FormLinearSystem", "Setup" (preconditioner setup outside the solver's Mult) and
+"Mult", and for each group (plus their sum) both a
 raw-time plot and a per-DoF plot are produced. Within a plot, color denotes the
 polynomial order, linestyle the device family (cpu/hip) and marker the assembly
 level. Each GPU-aware MPI setting found in the logs gets its own set of PNGs, with
@@ -70,18 +72,34 @@ SECTION_GROUPS = {
         re.compile(r"^MFEM::TimeDependentEquationSystemProblemOperator::ImplicitSolve::Mult$"),
         re.compile(r"^MFEM::ComplexEquationSystemProblemOperator::Solve::Mult$"),
     ],
+    # Preconditioner setup that runs outside the solver's Mult: the self time of the
+    # SolveSystem section, whose child is the Mult above. p-multigrid and
+    # MatrixFreeAMS set up there; hypre solvers set up inside their first Mult, so
+    # theirs is near zero. The sections are printed at perf graph level 2 only.
+    "Setup": [
+        re.compile(r"^(?:MFEM::)?EquationSystemProblemOperator::SolveSystem$"),
+        re.compile(r"^(?:MFEM::)?TimeDependentEquationSystemProblemOperator::SolveSystem$"),
+        re.compile(r"^(?:MFEM::)?ComplexEquationSystemProblemOperator::SolveSystem$"),
+    ],
 }
+# Groups timed by their sections' self time (excluding child sections) rather than
+# their total time.
+SELF_TIME_GROUPS = {"Setup"}
+# Groups that logs printed at perf graph level 1 lack; a sum of several groups counts
+# such a group as zero when it is missing, so that those logs still give a total.
+OPTIONAL_GROUPS = {"Setup"}
 
 # One output plot per entry: (title label, group(s) summed for the y value,
 # filename slug). For multi-group kinds a run contributes a point only if every
-# listed group fired in that run.
+# listed group fired in that run, apart from OPTIONAL_GROUPS.
 PLOT_KINDS = [
     ("BuildBilinearForms", ["BuildBilinearForms"], "buildbilinearforms"),
     ("FormLinearSystem", ["FormLinearSystem"], "formlinearsystem"),
+    ("Setup", ["Setup"], "setup"),
     ("Mult", ["Mult"], "mult"),
     (
-        "BuildBilinearForms + FormLinearSystem + Mult",
-        ["BuildBilinearForms", "FormLinearSystem", "Mult"],
+        "BuildBilinearForms + FormLinearSystem + Setup + Mult",
+        ["BuildBilinearForms", "FormLinearSystem", "Setup", "Mult"],
         "total",
     ),
 ]
@@ -179,9 +197,9 @@ def parse_log(path: Path):
     seen: set[str] = set()
     # The full PerfGraph tree table has 10 columns:
     #   Section | Calls | Self(s) | Avg(s) | % | Mem | Total(s) | Avg(s) | % | Mem
-    # After splitting on '|', total time is at index 7 (index 0 is empty before
-    # the leading '|'). The "Heaviest Sections" table has fewer columns so we
-    # ignore it via the len(parts) check.
+    # After splitting on '|', self time is at index 3 and total time at index 7
+    # (index 0 is empty before the leading '|'). The "Heaviest Sections" table has
+    # fewer columns so we ignore it via the len(parts) check.
     for line in text.splitlines():
         if not line.lstrip().startswith("|"):
             continue
@@ -199,7 +217,7 @@ def parse_log(path: Path):
         if group is None:
             continue
         try:
-            total_s = float(parts[7])
+            total_s = float(parts[3] if group in SELF_TIME_GROUPS else parts[7])
         except ValueError:
             continue
         seen.add(section_name)
@@ -256,11 +274,17 @@ def collect(
 
 
 def kind_value(group_times: dict[str, float], components: list[str]):
-    """Sum the named groups for one run, or None if any is missing/non-positive."""
-    vals = [group_times.get(g) for g in components]
-    if any(v is None or v <= 0 for v in vals):
-        return None
-    return sum(vals)
+    """Sum the named groups for one run, or None if any is missing/non-positive.
+    In a sum of several groups, a missing or zero OPTIONAL_GROUPS member counts as 0."""
+    total = 0.0
+    for g in components:
+        v = group_times.get(g)
+        if (v is None or v <= 0) and g in OPTIONAL_GROUPS and len(components) > 1:
+            continue
+        if v is None or v <= 0:
+            return None
+        total += v
+    return total
 
 
 def plot_kind(tag: str, by_run, kind_label: str, components, out_path: Path,
